@@ -74,6 +74,10 @@ public final class EvalMain {
         StringBuilder sb = new StringBuilder();
         sb.append("条件禁忌结构化抽取 —— 评测报告\n");
         sb.append("==================================================\n");
+        String fixtureVersion = System.getProperty("ci.fixtureVersion", "");
+        if (!fixtureVersion.isBlank()) {
+            sb.append("数据来源：教学数据 ").append(fixtureVersion).append('\n');
+        }
         sb.append(String.format("语料：%d 句（正样本 %d 句 / 负样本 %d 句），金标准条目 %d 条%n",
                 cases.size(), posSent, negSent, entries));
         sb.append(String.format("词典规模：术语 %d 条，等级触发词 %d 条%n", ex.lexiconSize(), ex.levelTermCount()));

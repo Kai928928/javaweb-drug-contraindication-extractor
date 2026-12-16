@@ -22,6 +22,7 @@ public final class DevServer {
 
     private final Extractor ex;
     private final DrugInfo pharmacy;
+    private final String fixtureVersion = System.getProperty("ci.fixtureVersion", "");
 
     public static void main(String[] args) throws IOException {
         Path root = Path.of(args.length > 0 ? args[0] : ".");
@@ -37,7 +38,7 @@ public final class DevServer {
         server.createContext("/", app::handleIndex);
         server.setExecutor(null);
         server.start();
-        System.out.println("条件禁忌抽取演示服务已启动： http://127.0.0.1:" + port + "/");
+        System.out.println("条件禁忌抽取演示服务已启动： http://127.0.0.1:" + server.getAddress().getPort() + "/");
     }
 
     private DevServer(Extractor ex, DrugInfo pharmacy) {
@@ -85,6 +86,7 @@ public final class DevServer {
                 + ",\"count\":" + entries.size() + ",\"entries\":" + Json.entries(entries) + "}";
         byte[] b = json.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+        labelFixture(x);
         x.sendResponseHeaders(200, b.length);
         try (OutputStream os = x.getResponseBody()) {
             os.write(b);
@@ -133,6 +135,7 @@ public final class DevServer {
         sb.append("]}");
         byte[] b = sb.toString().getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+        labelFixture(x);
         x.sendResponseHeaders(200, b.length);
         try (OutputStream os = x.getResponseBody()) { os.write(b); }
     }
@@ -332,6 +335,7 @@ public final class DevServer {
                 .src{font-size:11px;color:#999;margin-top:8px;border-top:1px dashed #eee;padding-top:6px}
                 </style></head><body>
                 <h1>药品说明书「条件禁忌」结构化抽取</h1>
+                %FIXTURE%
                 <p class="legend">只输入药名即查资料；粘贴说明书文本则识别药品并抽取条件禁忌。抽取结果同时带出该药资料。</p>
                 <form method="post" action="/extract">
                 <textarea name="text" placeholder="输入药名（如 氯雷他定 / 开瑞坦），或粘贴一段说明书文本">%TEXT%</textarea>
@@ -339,7 +343,7 @@ public final class DevServer {
                 </form>
                 %BODY%
                 </body></html>
-                """.replace("%TEXT%", h(text)).replace("%BODY%", body);
+                """.replace("%FIXTURE%", fixtureNotice()).replace("%TEXT%", h(text)).replace("%BODY%", body);
     }
 
     /** 药品资料库页面：搜索框 + 分类筛选 + 结果卡片。 */
@@ -397,6 +401,7 @@ public final class DevServer {
                 .note{font-size:12px;color:#888;margin-top:16px;line-height:1.7}
                 </style></head><body>
                 <h1>药品资料库 <a href="/">← 返回抽取</a></h1>
+                %FIXTURE%
                 <form class="bar" method="get" action="/drug">
                   <input type="text" name="q" value="%Q%" placeholder="输入药名或别名，如 氯雷他定 / 开瑞坦">
                   <select name="cat">%CATS%</select>
@@ -409,6 +414,7 @@ public final class DevServer {
                 本资料库不可用于真实用药决策。</p>
                 </body></html>
                 """
+                .replace("%FIXTURE%", fixtureNotice())
                 .replace("%Q%", h(q))
                 .replace("%CATS%", catOpts.toString())
                 .replace("%TOTAL%", String.valueOf(pharmacy.size()))
@@ -443,9 +449,22 @@ public final class DevServer {
         }
     }
 
-    private static void send(HttpExchange x, int code, String html) throws IOException {
+    private String fixtureNotice() {
+        return fixtureVersion.isBlank() ? "" :
+                "<p>教学数据 " + h(fixtureVersion) + "。药品名和示例内容为虚构。</p>";
+    }
+
+    private void labelFixture(HttpExchange x) {
+        if (!fixtureVersion.isBlank()) {
+            x.getResponseHeaders().set("X-Data-Version", fixtureVersion);
+            x.getResponseHeaders().set("X-Data-Source", "teaching");
+        }
+    }
+
+    private void send(HttpExchange x, int code, String html) throws IOException {
         byte[] b = html.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");
+        labelFixture(x);
         x.sendResponseHeaders(code, b.length);
         try (OutputStream os = x.getResponseBody()) {
             os.write(b);

@@ -1,0 +1,23 @@
+# fixture-v1 · 教学检查用，药品和疾病名称为虚构。
+### P01
+D: 甲药
+S: 孕妇禁用，儿童慎用
+E: drug=甲药|level=禁用|target=孕妇|population=孕妇|cond=1
+E: drug=甲药|level=慎用|target=儿童|population=儿童|cond=1
+### P02
+D: 甲药
+S: 甲药与乙药合用易致丙症，应慎用
+E: drug=甲药|level=慎用|target=合并用药：乙药|comed=乙药|cond=1
+### P03
+D: 甲药
+S: 停药后３天内慎用
+E: drug=甲药|level=慎用|target=停药后3天内|period=停药后3天内|cond=1
+### N27
+D: 甲药
+S: 本品应避免阳光直射。
+### N28
+D: 甲药
+S: 本品应避免与强光接触。
+### N30
+D: 甲药
+S: 本品禁止与强氧化剂混合存放。
