@@ -327,7 +327,7 @@ E3、E4 及历史保存策略是本版对报告表 14 与 FR-08 的明确调整�
 | B01（教学版） | 完成 | `./scripts/verify.ps1 -Mode Demo` 在 JDK 25.0.4.1 使用 `--release 17` 编译。首页、别名查询、两条目抽取、表单结果和六句评测通过，TP=3、FP=4、FN=1。页面、API 与评测报告均标教学数据 |
 | B01（原工程） | 受阻 | 仓库仍缺原词典、原金标准、JSP 与部署资源。Full 和 Tomcat 模式已验证会报告缺失文件，实际 JDK 17 和 Tomcat 部署待验证 |
 | B02 | 完成 | `ResourceValidationCheck` 固化末列为空仍保留、BOM、九列和十一列、空规范名、资料冲突、冲突别名、空等级、非法等级和缺文件检查，由 `-Mode Demo` 运行 |
-| B03 | 待实施 | 已复现空集满分和无效标注被跳过 |
+| B03 | 完成 | `EvaluationValidationCheck` 检查空集、缺句、重号、错误字段、条件性错配、配对交换、全负专项及报告隔离，由 `-Mode Demo` 运行。原版语料待恢复后复跑 |
 | C01、C02、C03 | 待实施 | 先用服务层测试固定药名、区间和输出约定 |
 | A01、A02 | 待实施 | 先跑章节、否定和多分句正反例，再调整规则 |
 | W01 | 待实施 | 找回或重建 webapp，补齐 Tomcat 映射、依赖与 JSP |
@@ -420,7 +420,8 @@ S: 本品禁止与强氧化剂混合存放。
 if ($LASTEXITCODE -ne 0) { throw '编译失败' }
 & java '-Dfile.encoding=UTF-8' '-Duser.language=en' '-Duser.country=US' -cp $classes edu.dsh.ci.EvalMain $runDir | Out-Null
 if ($LASTEXITCODE -ne 0) { throw '评测失败' }
-$reportPath = Join-Path $runDir 'results/eval.txt'
+$reportPath = (Get-ChildItem -LiteralPath (Join-Path $runDir 'results') -Recurse -Filter eval.txt -File |
+    Select-Object -First 1).FullName
 $metrics = Get-Content -LiteralPath $reportPath -Encoding UTF8 |
     Select-String -SimpleMatch '条目级（含对象）'
 if (-not $metrics) { throw '缺少条目级结果，请检查报告格式' }

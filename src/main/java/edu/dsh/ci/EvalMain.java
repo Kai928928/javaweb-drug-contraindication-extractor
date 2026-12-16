@@ -2,12 +2,18 @@ package edu.dsh.ci;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 /**
  * 评测主程序：在自建金标准语料上计算多层级指标，并做消融实验。
@@ -36,31 +42,49 @@ public final class EvalMain {
         }
 
         double p() {
-            return tp + fp == 0 ? 1.0 : (double) tp / (tp + fp);
+            return ratio(tp, tp + fp);
         }
 
         double r() {
-            return tp + fn == 0 ? 1.0 : (double) tp / (tp + fn);
+            return ratio(tp, tp + fn);
         }
 
         double f1() {
-            double p = p();
-            double r = r();
-            return p + r == 0 ? 0.0 : 2 * p * r / (p + r);
+            return ratio(2L * tp, 2L * tp + fp + fn);
         }
 
         String line() {
-            return String.format("P=%.4f  R=%.4f  F1=%.4f   (TP=%d FP=%d FN=%d)", p(), r(), f1(), tp, fp, fn);
+            return String.format(Locale.ROOT, "P=%s  R=%s  F1=%s   (TP=%d FP=%d FN=%d)",
+                    metric(p()), metric(r()), metric(f1()), tp, fp, fn);
         }
+    }
+
+    private static double ratio(long numerator, long denominator) {
+        return denominator == 0 ? Double.NaN : (double) numerator / denominator;
+    }
+
+    private static String metric(double value) {
+        return Double.isNaN(value) ? "N/A" : String.format(Locale.ROOT, "%.4f", value);
+    }
+
+    private static String csvMetric(double value) {
+        return Double.isNaN(value) ? "N/A" : String.format(Locale.ROOT, "%.6f", value);
     }
 
     private static final String[] FIELDS =
             {"drug", "level", "population", "disease", "period", "comed", "target", "cond"};
+    private static final Set<String> GOLD_FIELDS = Set.of(FIELDS);
+    private static final List<String> SLOTS = List.of("population", "disease", "period", "comed");
 
     public static void main(String[] args) throws IOException {
         Path root = Path.of(args.length > 0 ? args[0] : ".");
+        boolean negativesOnly = args.length == 2 && "--negatives".equals(args[1]);
+        if (args.length > 1 && !negativesOnly) {
+            throw new IOException("用法：EvalMain [工程目录] [--negatives]");
+        }
         Extractor ex = new Extractor(root.resolve("data/lexicon"));
-        List<Case> cases = readGold(root.resolve("data/gold.txt"));
+        Path gold = root.resolve("data/gold.txt");
+        List<Case> cases = readGold(gold);
 
         int posSent = 0;
         int negSent = 0;
@@ -77,6 +101,19 @@ public final class EvalMain {
         String fixtureVersion = System.getProperty("ci.fixtureVersion", "");
         if (!fixtureVersion.isBlank()) {
             sb.append("数据来源：教学数据 ").append(fixtureVersion).append('\n');
+        }
+        if (negativesOnly) {
+            if (posSent > 0) throw new IOException(gold + "：全负专项包含正样本");
+            int falsePositiveSentences = evaluate(ex, cases, Model.Config.FULL).trigger().fp;
+            String rate = metric(ratio(falsePositiveSentences, negSent));
+            sb.append("负例句数：").append(negSent).append("，误报句数：").append(falsePositiveSentences)
+                    .append("，误报率：").append(rate).append('\n');
+            publish(root, sb.toString(), "negative_sentences,false_positive_sentences,false_positive_rate\n"
+                    + negSent + "," + falsePositiveSentences + "," + rate + "\n");
+            return;
+        }
+        if (posSent == 0 || negSent == 0) {
+            throw new IOException(gold + "：正式评测要求同时包含正样本和负样本，全负专项请指定 --negatives");
         }
         sb.append(String.format("语料：%d 句（正样本 %d 句 / 负样本 %d 句），金标准条目 %d 条%n",
                 cases.size(), posSent, negSent, entries));
@@ -135,30 +172,40 @@ public final class EvalMain {
         sb.append(String.format("%-12s %8s %8s %8s %6s %6s %6s%n", "字段", "P", "R", "F1", "TP", "FP", "FN"));
         for (String f : FIELDS) {
             Counter c = full.fields().get(f);
-            sb.append(String.format("%-12s %8.4f %8.4f %8.4f %6d %6d %6d%n",
-                    cn(f), c.p(), c.r(), c.f1(), c.tp, c.fp, c.fn));
+            sb.append(String.format(Locale.ROOT, "%-12s %8s %8s %8s %6d %6d %6d%n",
+                    cn(f), metric(c.p()), metric(c.r()), metric(c.f1()), c.tp, c.fp, c.fn));
         }
-
-        String text = sb.toString();
-        System.out.println(text);
-        Path out = root.resolve("results");
-        Files.createDirectories(out);
-        Files.writeString(out.resolve("eval.txt"), text, StandardCharsets.UTF_8);
 
         StringBuilder csv = new StringBuilder("run,metric,P,R,F1,TP,FP,FN\n");
         for (Map.Entry<String, Counter> e : entryByRun.entrySet()) {
-            csv.append(String.format("%s,entry,%f,%f,%f,%d,%d,%d%n", e.getKey(),
-                    e.getValue().p(), e.getValue().r(), e.getValue().f1(),
-                    e.getValue().tp, e.getValue().fp, e.getValue().fn));
+            appendMetric(csv, e.getKey(), "entry", e.getValue());
         }
-        csv.append(String.format("完整模型,trigger,%f,%f,%f,%d,%d,%d%n", full.trigger().p(), full.trigger().r(),
-                full.trigger().f1(), full.trigger().tp, full.trigger().fp, full.trigger().fn));
+        appendMetric(csv, "完整模型", "trigger", full.trigger());
         for (String f : FIELDS) {
-            Counter c = full.fields().get(f);
-            csv.append(String.format("完整模型,%s,%f,%f,%f,%d,%d,%d%n", cn(f), c.p(), c.r(), c.f1(), c.tp, c.fp, c.fn));
+            appendMetric(csv, "完整模型", cn(f), full.fields().get(f));
         }
-        Files.writeString(out.resolve("eval.csv"), csv.toString(), StandardCharsets.UTF_8);
-        System.out.println("已写出 results/eval.txt 与 results/eval.csv");
+        publish(root, sb.toString(), csv.toString());
+    }
+
+    private static void appendMetric(StringBuilder csv, String run, String name, Counter c) {
+        csv.append(String.format(Locale.ROOT, "%s,%s,%s,%s,%s,%d,%d,%d%n",
+                run, name, csvMetric(c.p()), csvMetric(c.r()), csvMetric(c.f1()), c.tp, c.fp, c.fn));
+    }
+
+    private static void publish(Path root, String report, String csv) throws IOException {
+        Path results = Files.createDirectories(root.resolve("results"));
+        String run = "eval-" + UUID.randomUUID();
+        Path staging = Files.createDirectory(results.resolve("." + run));
+        Files.writeString(staging.resolve("eval.txt"), report, StandardCharsets.UTF_8);
+        Files.writeString(staging.resolve("eval.csv"), csv, StandardCharsets.UTF_8);
+        Path published = results.resolve(run);
+        try {
+            Files.move(staging, published, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(staging, published);
+        }
+        System.out.println(report);
+        System.out.println("评测结果：" + published);
     }
 
     record RunResult(Counter trigger, Counter entry, Counter entryNoTarget, Map<String, Counter> fields) {}
@@ -309,37 +356,84 @@ public final class EvalMain {
 
     static List<Case> readGold(Path p) throws IOException {
         List<Case> out = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
         String id = null;
         String doc = null;
         String sentence = null;
         List<Map<String, String>> entries = new ArrayList<>();
+        int lineNumber = 0;
+        int caseStart = 0;
         for (String raw : Files.readAllLines(p, StandardCharsets.UTF_8)) {
-            String line = raw.strip();
+            String line = DataFile.removeInitialBom(raw, ++lineNumber).strip();
             if (line.isEmpty()) continue;
             if (line.startsWith("###")) {
-                if (id != null && sentence != null) out.add(new Case(id, doc, sentence, entries));
+                if (id != null) out.add(finishCase(p, caseStart, id, doc, sentence, entries));
                 id = line.substring(3).strip();
+                if (id.isEmpty() || !ids.add(id)) {
+                    throw DataFile.invalid(p, lineNumber, "样本编号为空或重复：" + id);
+                }
+                caseStart = lineNumber;
                 doc = null;
                 sentence = null;
                 entries = new ArrayList<>();
                 continue;
             }
             if (line.startsWith("#")) continue;
+            if (id == null) throw DataFile.invalid(p, lineNumber, "数据行缺少样本编号");
             if (line.startsWith("S:")) {
+                if (sentence != null || line.substring(2).isBlank()) {
+                    throw DataFile.invalid(p, lineNumber, id + " 的句子为空或重复");
+                }
                 sentence = line.substring(2).strip();
             } else if (line.startsWith("D:")) {
+                if (doc != null) throw DataFile.invalid(p, lineNumber, id + " 的文档主体重复");
                 doc = line.substring(2).strip();
             } else if (line.startsWith("E:")) {
-                Map<String, String> m = new LinkedHashMap<>();
-                for (String kv : line.substring(2).strip().split("\\|")) {
-                    int i = kv.indexOf('=');
-                    if (i > 0) m.put(kv.substring(0, i).strip(), kv.substring(i + 1).strip());
-                }
-                entries.add(m);
+                entries.add(readEntry(p, lineNumber, id, line.substring(2)));
+            } else {
+                throw DataFile.invalid(p, lineNumber, id + " 包含未识别的数据行");
             }
         }
-        if (id != null && sentence != null) out.add(new Case(id, doc, sentence, entries));
+        if (id != null) out.add(finishCase(p, caseStart, id, doc, sentence, entries));
+        if (out.isEmpty()) throw DataFile.invalid(p, 1, "评测语料为空");
         return out;
+    }
+
+    private static Case finishCase(Path p, int lineNumber, String id, String doc, String sentence,
+                                   List<Map<String, String>> entries) throws IOException {
+        if (sentence == null) throw DataFile.invalid(p, lineNumber, id + " 缺少句子 S:");
+        return new Case(id, doc, sentence, entries);
+    }
+
+    private static Map<String, String> readEntry(Path p, int lineNumber, String id, String line) throws IOException {
+        Map<String, String> fields = new LinkedHashMap<>();
+        for (String field : line.split("\\|", -1)) {
+            int i = field.indexOf('=');
+            if (i <= 0) throw DataFile.invalid(p, lineNumber, id + " 的标注应为 字段=值");
+            String key = field.substring(0, i).strip();
+            if (!GOLD_FIELDS.contains(key) || fields.putIfAbsent(key, field.substring(i + 1).strip()) != null) {
+                throw DataFile.invalid(p, lineNumber, id + " 含未知或重复字段：" + key);
+            }
+        }
+        String cond = fields.getOrDefault("cond", "");
+        if (fields.getOrDefault("drug", "").isBlank() || fields.getOrDefault("target", "").isBlank()
+                || !Extractor.SUPPORTED_LEVELS.contains(fields.getOrDefault("level", ""))
+                || !Set.of("0", "1").contains(cond)) {
+            throw DataFile.invalid(p, lineNumber, id + " 缺少药品、对象、有效等级或条件性");
+        }
+        boolean hasSlot = false;
+        for (String slot : SLOTS) {
+            String value = fields.getOrDefault(slot, "");
+            if (value.isEmpty()) continue;
+            for (String item : value.split("\\+", -1)) {
+                if (item.isBlank()) throw DataFile.invalid(p, lineNumber, id + " 的 " + slot + " 含空值");
+            }
+            hasSlot = true;
+        }
+        if (hasSlot != cond.equals("1")) {
+            throw DataFile.invalid(p, lineNumber, id + " 的条件性与条件槽位不一致");
+        }
+        return fields;
     }
 
     static String cn(String f) {
