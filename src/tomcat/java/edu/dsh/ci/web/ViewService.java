@@ -90,7 +90,9 @@ public final class ViewService {
         v.setSource(d.source());
 
         String src = d.source();
-        if (src.contains("真实说明书语料")) {
+        if (src.isBlank()) {
+            v.setSourceBasis("来源待核"); v.setSourceClass("unknown");
+        } else if (src.contains("真实说明书语料")) {
             v.setSourceBasis("真实说明书语料"); v.setSourceClass("real");
         } else if (src.contains("自建金标准语料")) {
             v.setSourceBasis("项目自建金标准标注语料"); v.setSourceClass("gold");

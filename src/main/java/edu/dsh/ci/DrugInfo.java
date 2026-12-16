@@ -46,18 +46,38 @@ public final class DrugInfo {
     /** 从资料库文件加载。 */
     public static DrugInfo load(Path file) throws IOException {
         DrugInfo db = new DrugInfo();
+        Map<String, String> nameOwners = new LinkedHashMap<>();
         boolean header = true;
+        int lineNumber = 0;
         for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-            String line = raw.strip();
-            if (line.isEmpty()) continue;
-            if (header) { header = false; continue; }   // 跳过表头
+            String line = DataFile.removeInitialBom(raw, ++lineNumber);
+            if (DataFile.isIgnored(line)) continue;
             String[] f = line.split("\t", -1);
-            if (f.length < 10) continue;
+            if (f.length != 10) throw DataFile.invalid(file, lineNumber, "预期十列，实际 " + f.length + " 列");
+            if (header) { header = false; continue; }   // 跳过表头
             Info info = new Info(f[0].strip(), f[1].strip(), f[2].strip(), f[3].strip(),
                     f[4].strip(), f[5].strip(), f[6].strip(), f[7].strip(), f[8].strip(), f[9].strip());
-            db.byName.put(info.name(), info);
+            if (info.name().isEmpty()) throw DataFile.invalid(file, lineNumber, "药品规范名为空");
+            Info previous = db.byName.putIfAbsent(info.name(), info);
+            if (previous != null && !previous.equals(info)) {
+                throw DataFile.invalid(file, lineNumber, "药品“" + info.name() + "”的资料行冲突");
+            }
+            registerName(nameOwners, info.name(), info.name(), file, lineNumber);
+            for (String alias : info.aliasList()) {
+                registerName(nameOwners, alias, info.name(), file, lineNumber);
+            }
         }
+        if (db.size() == 0) throw DataFile.invalid(file, 1, "药品资料为空");
         return db;
+    }
+
+    private static void registerName(Map<String, String> owners, String name, String canonical,
+                                     Path file, int lineNumber) throws IOException {
+        String previous = owners.putIfAbsent(name, canonical);
+        if (previous != null && !previous.equals(canonical)) {
+            throw DataFile.invalid(file, lineNumber,
+                    "名称“" + name + "”同时指向“" + previous + "”和“" + canonical + "”");
+        }
     }
 
     public int size() {

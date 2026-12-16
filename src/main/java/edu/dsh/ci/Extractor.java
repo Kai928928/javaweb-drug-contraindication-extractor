@@ -22,6 +22,8 @@ import java.util.regex.Pattern;
  */
 public final class Extractor {
 
+    static final Set<String> SUPPORTED_LEVELS = Set.of("禁用", "忌用", "慎用");
+
     private final Lexicon drugs;
     private final Lexicon populations;
     private final Lexicon diseases;
@@ -64,12 +66,23 @@ public final class Extractor {
         periods = Lexicon.load(lexDir.resolve("period.tsv"));
         comedications = Lexicon.load(lexDir.resolve("comedication.tsv"));
 
-        for (String raw : Files.readAllLines(lexDir.resolve("level.tsv"), StandardCharsets.UTF_8)) {
-            String line = raw.strip();
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            String[] f = line.split("\\|");
-            if (f.length == 2) levelOf.put(f[0].strip(), f[1].strip());
+        Path levelFile = lexDir.resolve("level.tsv");
+        int lineNumber = 0;
+        for (String raw : Files.readAllLines(levelFile, StandardCharsets.UTF_8)) {
+            String line = DataFile.removeInitialBom(raw, ++lineNumber);
+            if (DataFile.isIgnored(line)) continue;
+            String[] f = line.split("\\|", -1);
+            if (f.length != 2 || f[0].isBlank() || !SUPPORTED_LEVELS.contains(f[1].strip())) {
+                throw DataFile.invalid(levelFile, lineNumber, "预期非空触发词和禁用、忌用、慎用之一");
+            }
+            String trigger = f[0].strip();
+            String level = f[1].strip();
+            String previous = levelOf.putIfAbsent(trigger, level);
+            if (previous != null && !previous.equals(level)) {
+                throw DataFile.invalid(levelFile, lineNumber, "触发词“" + trigger + "”对应多个等级");
+            }
         }
+        if (levelOf.isEmpty()) throw DataFile.invalid(levelFile, 1, "等级触发词表为空");
         List<String> terms = new ArrayList<>(levelOf.keySet());
         // 长词优先，避免「不宜使用」被切成「不宜」
         terms.sort(Comparator.comparingInt(String::length).reversed());

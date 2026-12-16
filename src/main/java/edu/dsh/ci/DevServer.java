@@ -262,7 +262,10 @@ public final class DevServer {
                 String src = d.source();
                 String basis;
                 String cls;
-                if (src.contains("真实说明书语料")) {
+                if (src.isBlank()) {
+                    basis = "来源待核";
+                    cls = "unknown";
+                } else if (src.contains("真实说明书语料")) {
                     basis = "真实说明书语料";
                     cls = "real";
                 } else if (src.contains("自建金标准语料")) {
@@ -289,7 +292,8 @@ public final class DevServer {
                 sb.append("<p class=\"warn\">资料库暂无该药条件禁忌语料。")
                   .append("请在下方粘贴该药说明书文本并抽取，即可得到结构化的条件禁忌。</p>");
             }
-            sb.append("<div class=\"src\">").append(h(d.source())).append("</div></div>");
+            sb.append("<div class=\"src\">").append(d.source().isBlank() ? "来源待核" : h(d.source()))
+              .append("</div></div>");
         }
         return sb.toString();
     }

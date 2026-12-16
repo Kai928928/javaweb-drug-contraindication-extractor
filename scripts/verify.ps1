@@ -140,6 +140,11 @@ try {
             return
         }
         Invoke-DemoSmoke
+        $validationSource = Join-Path $project 'src/test/java/edu/dsh/ci/ResourceValidationCheck.java'
+        & $javac.Source @compilerArgs -classpath $classes $validationSource
+        if ($LASTEXITCODE -ne 0) { throw '[Demo] 资源检查编译失败。' }
+        Invoke-Java ($vm + @('edu.dsh.ci.ResourceValidationCheck', $runDir)) 'Demo' | Out-Null
+        Write-Output '[Demo] 资源校验用例通过。'
     } else {
         Copy-Item -LiteralPath (Join-Path $DataRoot 'data') -Destination $runDir -Recurse
     }

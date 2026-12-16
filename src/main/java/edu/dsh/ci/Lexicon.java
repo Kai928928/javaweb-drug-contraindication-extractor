@@ -42,18 +42,35 @@ public final class Lexicon {
 
     public static Lexicon load(Path path) throws IOException {
         Lexicon lx = new Lexicon();
+        int lineNumber = 0;
         for (String raw : Files.readAllLines(path, StandardCharsets.UTF_8)) {
-            String line = raw.strip();
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            String[] f = line.split("\\|");
+            String line = DataFile.removeInitialBom(raw, ++lineNumber);
+            if (DataFile.isIgnored(line)) continue;
+            String[] f = line.split("\\|", -1);
             String canonical = f[0].strip();
-            lx.add(canonical, canonical);
+            if (f.length > 2 || canonical.isEmpty()) {
+                throw DataFile.invalid(path, lineNumber, "词典应为非空规范名及可选的别名列");
+            }
+            lx.addChecked(canonical, canonical, path, lineNumber);
             if (f.length > 1) {
-                for (String alias : f[1].split(",")) lx.add(canonical, alias);
+                for (String alias : f[1].split(",")) {
+                    lx.addChecked(canonical, alias.strip(), path, lineNumber);
+                }
             }
         }
+        if (lx.size() == 0) throw DataFile.invalid(path, 1, "词典为空");
         lx.build();
         return lx;
+    }
+
+    private void addChecked(String canonical, String surface, Path path, int lineNumber) throws IOException {
+        if (surface.isEmpty()) return;
+        String previous = canonicalOf.get(surface);
+        if (previous != null && !previous.equals(canonical)) {
+            throw DataFile.invalid(path, lineNumber,
+                    "术语“" + surface + "”同时指向“" + previous + "”和“" + canonical + "”");
+        }
+        add(canonical, surface);
     }
 
     /** 非重叠最长匹配，结果按出现位置升序。 */
