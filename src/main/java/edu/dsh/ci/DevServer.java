@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public final class DevServer {
 
-    private final Extractor ex;
+    private final AnalysisService analysis;
     private final DrugInfo pharmacy;
     private final String fixtureVersion = System.getProperty("ci.fixtureVersion", "");
 
@@ -42,7 +42,7 @@ public final class DevServer {
     }
 
     private DevServer(Extractor ex, DrugInfo pharmacy) {
-        this.ex = ex;
+        this.analysis = new AnalysisService(ex, pharmacy);
         this.pharmacy = pharmacy;
     }
 
@@ -53,37 +53,33 @@ public final class DevServer {
      */
     private void handleIndex(HttpExchange x) throws IOException {
         Map<String, String> p = params(x);
-        String text = p.getOrDefault("text", "").strip();
-        String body;
-        if (text.isEmpty()) {
-            body = "";
-        } else if (isPureDrugName(text)) {
-            body = renderDrugDetail(text);
-        } else {
-            body = renderExtract(text);
-        }
-        send(x, 200, page(text, body));
+        String text = p.getOrDefault("text", "");
+        String manual = p.getOrDefault("drug", "");
+        AnalysisService.Mode requested = AnalysisService.Mode.fromParameter(p.get("mode"));
+        AnalysisService.Result result = analysis.analyze(text, manual, requested);
+        String body = switch (result.mode()) {
+            case QUERY -> renderDrugDetail(text.strip(), result.documents());
+            case EXTRACT -> renderExtract(result.documents().get(0));
+            default -> "";
+        };
+        send(x, 200, page(text, manual, requested, body));
     }
 
     private void handleExtract(HttpExchange x) throws IOException {
         handleIndex(x);
     }
 
-    /** 判定输入是否为「纯药名」：短、无句读标点，且能在资料库命中。 */
-    private boolean isPureDrugName(String text) {
-        if (text.length() > 24) return false;
-        if (text.matches(".*[。！？；;，,、\\n].*")) return false;
-        return !pharmacy.search(text, 1).isEmpty();
-    }
-
     private void handleApi(HttpExchange x) throws IOException {
         Map<String, String> p = params(x);
         String text = p.getOrDefault("text", "");
-        String doc = p.getOrDefault("drug", "");
-        String canon = ex.canonicalDrug(doc.isBlank() ? Render.docName(text) : doc);
-        List<Model.Entry> entries = ex.extractDocument(text, canon, Model.Config.FULL);
-        String json = "{\"ok\":true,\"drug\":" + Json.q(canon == null ? "" : canon)
-                + ",\"count\":" + entries.size() + ",\"entries\":" + Json.entries(entries) + "}";
+        AnalysisService.Document result = analysis.extract(text, p.get("drug"));
+        List<Model.Entry> entries = result.entries();
+        String json = "{\"ok\":true,\"drug\":" + Json.q(result.subject())
+                + ",\"count\":" + entries.size() + ",\"entries\":" + Json.entries(entries)
+                + ",\"titleDrugs\":" + Json.arr(result.titleDrugs())
+                + ",\"warnings\":" + Json.arr(result.warnings())
+                + ",\"evidenceSource\":" + Json.q(result.evidenceSource().code())
+                + ",\"profileSource\":" + Json.q(result.profileSource().code()) + "}";
         byte[] b = json.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
         labelFixture(x);
@@ -141,41 +137,23 @@ public final class DevServer {
     }
 
     /** 说明书文本抽取：识别药品 + 抽取条件禁忌，并同时带出该药资料。 */
-    private String renderExtract(String text) {
-        String doc = Render.docName(text);
-        String canon = ex.canonicalDrug(doc);
-        List<Model.Entry> entries = ex.extractDocument(text, canon, Model.Config.FULL);
-        // 「通用名称」缺失时，从抽取结果里的药名回退作为主体药品
-        if ((canon == null || canon.isBlank()) && !entries.isEmpty()) {
-            String fromEntry = entries.get(0).drug();
-            if (fromEntry != null && !fromEntry.isBlank() && !fromEntry.equals("未指明药品")) {
-                canon = ex.canonicalDrug(fromEntry);
-            }
-        }
+    private String renderExtract(AnalysisService.Document result) {
+        List<Model.Entry> entries = result.entries();
         StringBuilder sb = new StringBuilder();
-
-        // 抽取到的主体药品 -> 同时展示资料（查资料与抽取合二为一）
-        if (canon != null && !canon.isBlank()) {
-            DrugInfo.Info info = pharmacy.get(canon);
-            if (info == null) {
-                List<DrugInfo.Info> hit = pharmacy.search(canon, 1);
-                if (!hit.isEmpty()) info = hit.get(0);
-            }
-            if (info != null) sb.append(drugBrief(info));
+        if (result.profile() != null) sb.append(drugBrief(result.profile()));
+        String name = result.name();
+        if (name.isEmpty() && !result.titleDrugs().isEmpty()) {
+            name = String.join("、", result.titleDrugs());
         }
-
-        sb.append("<p class=\"meta\">识别到的文档主体药品：<b>")
-          .append(h(canon == null ? "(未识别)" : canon))
-          .append("</b>　共抽取 <b>").append(entries.size()).append("</b> 条结构化禁忌条目</p>");
+        sb.append("<p class=\"meta\">药品：<b>").append(h(name.isEmpty() ? "(未识别)" : name))
+          .append("</b>　共抽取 <b>").append(entries.size())
+          .append("</b> 条结构化禁忌条目　·　证据来源：").append(result.evidenceSource().label()).append("</p>");
+        appendWarnings(sb, result.warnings());
 
         sb.append("<h2>结构化条目</h2>").append(entryTable(entries));
 
-        sb.append("<h2>原文高亮</h2><div class=\"doc\">");
-        for (String s : Norm.sentences(text)) {
-            sb.append("<p>").append(Render.markMerged(s, entries,
-                    "<mark class=\"lv\">", "</mark>", "<mark class=\"sl\">", "</mark>")).append("</p>");
-        }
-        sb.append("</div>");
+        sb.append("<h2>原文高亮</h2>");
+        appendHighlighted(sb, result.sentences());
 
         sb.append("<h2>逐条卡片</h2>");
         int i = 1;
@@ -240,69 +218,54 @@ public final class DevServer {
      * 有真实说明书语料的药品 -> 现场跑抽取引擎，展示结构化条目 + 原文高亮；
      * 未收录说明书的药品 -> 如实说明。
      */
-    private String renderDrugDetail(String q) {
-        List<DrugInfo.Info> found = pharmacy.search(q, 20);
+    private String renderDrugDetail(String q, List<AnalysisService.Document> found) {
         StringBuilder sb = new StringBuilder();
         sb.append("<p class=\"meta\">资料库共 <b>").append(pharmacy.size())
           .append("</b> 种药品，「").append(h(q)).append("」命中 <b>").append(found.size()).append("</b> 条</p>");
         if (found.isEmpty()) {
-            sb.append("<p class=\"warn\">未找到匹配的药品，试试通用名或商品名（如 氯雷他定 / 开瑞坦）。</p>");
+            sb.append("<p class=\"warn\">未找到匹配的药品，请核对通用名或商品名。</p>");
             return sb.toString();
         }
-        for (DrugInfo.Info d : found) {
-            sb.append("<div class=\"drugdetail\"><div class=\"drughead\">")
-              .append(h(d.name())).append(" <span class=\"cat\">").append(h(d.category())).append("</span></div>");
-            sb.append("<div class=\"kv\"><span>别名/商品名</span>").append(h(d.aliases())).append("</div>");
-            sb.append("<div class=\"kv\"><span>常见剂型</span>").append(h(d.form())).append("</div>");
-            if (!d.otcHint().isBlank()) sb.append("<div class=\"kv\"><span>提示</span>").append(h(d.otcHint())).append("</div>");
-
-            sb.append("<h3>条件禁忌（核心）</h3>");
-            if (!d.realContra().isBlank()) {
-                List<Model.Entry> entries = ex.extractDocument(d.realContra(), d.name(), Model.Config.FULL);
-                String src = d.source();
-                String basis;
-                String cls;
-                if (src.isBlank()) {
-                    basis = "来源待核";
-                    cls = "unknown";
-                } else if (src.contains("真实说明书语料")) {
-                    basis = "真实说明书语料";
-                    cls = "real";
-                } else if (src.contains("自建金标准语料")) {
-                    basis = "项目自建金标准标注语料";
-                    cls = "gold";
-                } else {
-                    basis = "分类通识示例（教学级，非该药说明书原文）";
-                    cls = "demo";
-                }
-                sb.append("<p class=\"basis ").append(cls).append("\">语料来源：").append(basis)
+        for (AnalysisService.Document result : found) {
+            sb.append(drugBrief(result.profile()));
+            if (result.candidate()) sb.append("<p class=\"meta\">候选资料，请核对药品名称。</p>");
+            appendWarnings(sb, result.warnings());
+            if (!result.sourceText().isBlank()) {
+                List<Model.Entry> entries = result.entries();
+                sb.append("<h3>条件禁忌</h3><p class=\"basis ").append(result.evidenceSource().code())
+                  .append("\">语料来源：").append(result.evidenceSource().label())
                   .append("　·　现场抽取 <b>").append(entries.size()).append("</b> 条结构化禁忌条目</p>");
                 sb.append(entryTable(entries));
-                sb.append("<div class=\"doc\">");
-                for (String s : Norm.sentences(d.realContra())) {
-                    sb.append("<p>").append(Render.markMerged(s, entries,
-                            "<mark class=\"lv\">", "</mark>", "<mark class=\"sl\">", "</mark>")).append("</p>");
+                appendHighlighted(sb, result.sentences());
+                if (result.evidenceSource() == AnalysisService.Source.DEMO) {
+                    sb.append("<p class=\"disclaimer\">以上为分类通识示例，仅用于演示抽取算法。</p>");
                 }
-                sb.append("</div>");
-                if ("demo".equals(cls)) {
-                    sb.append("<p class=\"disclaimer\">⚠ 该药暂无真实说明书语料，上表为按药理分类生成的教材级通识示例，"
-                            + "仅用于演示抽取算法，<b>不可用于真实用药决策</b>。</p>");
-                }
-            } else {
-                sb.append("<p class=\"warn\">资料库暂无该药条件禁忌语料。")
-                  .append("请在下方粘贴该药说明书文本并抽取，即可得到结构化的条件禁忌。</p>");
             }
-            sb.append("<div class=\"src\">").append(d.source().isBlank() ? "来源待核" : h(d.source()))
-              .append("</div></div>");
+            sb.append("<p class=\"src\">资料来源：").append(result.profileSource().label()).append("</p>");
         }
         return sb.toString();
+    }
+
+    private static void appendWarnings(StringBuilder sb, List<String> warnings) {
+        for (String warning : warnings) {
+            sb.append("<p class=\"warn\">").append(h(warning)).append("</p>");
+        }
+    }
+
+    private static void appendHighlighted(StringBuilder sb, List<AnalysisService.Sentence> sentences) {
+        sb.append("<div class=\"doc\">");
+        for (AnalysisService.Sentence sentence : sentences) {
+            sb.append("<p>").append(Render.markMerged(sentence.text(), sentence.entries(),
+                    "<mark class=\"lv\">", "</mark>", "<mark class=\"sl\">", "</mark>")).append("</p>");
+        }
+        sb.append("</div>");
     }
 
     private static String join(List<String> v) {
         return v.isEmpty() ? "" : String.join("+", v);
     }
 
-    private String page(String text, String body) {
+    private String page(String text, String manual, AnalysisService.Mode mode, String body) {
         return """
                 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
                 <title>药品条件禁忌结构化抽取</title>
@@ -342,12 +305,24 @@ public final class DevServer {
                 %FIXTURE%
                 <p class="legend">只输入药名即查资料；粘贴说明书文本则识别药品并抽取条件禁忌。抽取结果同时带出该药资料。</p>
                 <form method="post" action="/extract">
+                <label>模式
+                  <select name="mode">
+                    <option value="auto"%AUTO%>自动</option>
+                    <option value="query"%QUERY%>查资料</option>
+                    <option value="extract"%EXTRACT%>抽取</option>
+                  </select>
+                </label>
+                <label>主体药品（可选）<input name="drug" value="%MANUAL%"></label>
                 <textarea name="text" placeholder="输入药名（如 氯雷他定 / 开瑞坦），或粘贴一段说明书文本">%TEXT%</textarea>
                 <button type="submit">查询 / 抽取</button>
                 </form>
                 %BODY%
                 </body></html>
-                """.replace("%FIXTURE%", fixtureNotice()).replace("%TEXT%", h(text)).replace("%BODY%", body);
+                """.replace("%FIXTURE%", fixtureNotice())
+                    .replace("%AUTO%", mode == AnalysisService.Mode.AUTO ? " selected" : "")
+                    .replace("%QUERY%", mode == AnalysisService.Mode.QUERY ? " selected" : "")
+                    .replace("%EXTRACT%", mode == AnalysisService.Mode.EXTRACT ? " selected" : "")
+                    .replace("%MANUAL%", h(manual)).replace("%TEXT%", h(text)).replace("%BODY%", body);
     }
 
     /** 药品资料库页面：搜索框 + 分类筛选 + 结果卡片。 */

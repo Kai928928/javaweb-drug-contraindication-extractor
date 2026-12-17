@@ -9,7 +9,6 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.List;
 
 /**
  * 条件禁忌抽取 Servlet —— MVC 中的控制器（Controller）。
@@ -56,22 +55,12 @@ public class ExtractServlet extends HttpServlet {
             resp.sendRedirect(req.getContextPath() + "/index.jsp");
             return;
         }
-        text = text.strip();
-
-        String mode;
-        List<DrugView> drugs;
-        if (service.isPureDrugName(text)) {
-            mode = "query";
-            drugs = service.queryDrugs(text);
-        } else {
-            mode = "extract";
-            drugs = List.of(service.extractText(text));
-        }
+        ViewService.Result result = service.analyze(text, req.getParameter("drug"), req.getParameter("mode"));
 
         // 把数据放进 request 域，JSP 用 EL / JSTL 读取
-        req.setAttribute("mode", mode);
+        req.setAttribute("mode", result.mode());
         req.setAttribute("text", text);
-        req.setAttribute("drugs", drugs);
+        req.setAttribute("drugs", result.drugs());
         req.setAttribute("pharmacySize", service.pharmacySize());
         req.getRequestDispatcher("/WEB-INF/result.jsp").forward(req, resp);
     }

@@ -18,6 +18,10 @@ public class DrugView {
     private String sourceBasis;     // 展示用语料来源
     private String sourceClass;     // real / gold / demo，决定标签颜色
     private String disclaimer;      // 教学示例的免责声明（可为空）
+    private String profileSource;
+    private boolean candidate;
+    private List<String> titleDrugs = List.of();
+    private List<String> warnings = List.of();
     private List<EntryView> entries = new ArrayList<>();
     private List<String> highlightedLines = new ArrayList<>();
 
@@ -47,6 +51,18 @@ public class DrugView {
 
     public String getDisclaimer() { return disclaimer; }
     public void setDisclaimer(String disclaimer) { this.disclaimer = disclaimer; }
+
+    public String getProfileSource() { return profileSource; }
+    public void setProfileSource(String profileSource) { this.profileSource = profileSource; }
+
+    public boolean isCandidate() { return candidate; }
+    public void setCandidate(boolean candidate) { this.candidate = candidate; }
+
+    public List<String> getTitleDrugs() { return titleDrugs; }
+    public void setTitleDrugs(List<String> titleDrugs) { this.titleDrugs = titleDrugs; }
+
+    public List<String> getWarnings() { return warnings; }
+    public void setWarnings(List<String> warnings) { this.warnings = warnings; }
 
     public List<EntryView> getEntries() { return entries; }
     public void setEntries(List<EntryView> entries) { this.entries = entries; }

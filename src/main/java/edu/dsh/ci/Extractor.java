@@ -94,6 +94,14 @@ public final class Extractor {
         levelRe = Pattern.compile(sb.toString());
     }
 
+    boolean hasLevelTrigger(String text) {
+        return levelRe.matcher(text).find();
+    }
+
+    String exactDrugName(String text) {
+        return drugs.exactCanonical(text);
+    }
+
     public int levelTermCount() {
         return levelOf.size();
     }

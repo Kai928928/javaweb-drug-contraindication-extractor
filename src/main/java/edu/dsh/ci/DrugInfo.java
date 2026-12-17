@@ -42,11 +42,11 @@ public final class DrugInfo {
     }
 
     private final Map<String, Info> byName = new LinkedHashMap<>();
+    private final Map<String, String> nameOwners = new LinkedHashMap<>();
 
     /** 从资料库文件加载。 */
     public static DrugInfo load(Path file) throws IOException {
         DrugInfo db = new DrugInfo();
-        Map<String, String> nameOwners = new LinkedHashMap<>();
         boolean header = true;
         int lineNumber = 0;
         for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
@@ -62,9 +62,9 @@ public final class DrugInfo {
             if (previous != null && !previous.equals(info)) {
                 throw DataFile.invalid(file, lineNumber, "药品“" + info.name() + "”的资料行冲突");
             }
-            registerName(nameOwners, info.name(), info.name(), file, lineNumber);
+            registerName(db.nameOwners, info.name(), info.name(), file, lineNumber);
             for (String alias : info.aliasList()) {
-                registerName(nameOwners, alias, info.name(), file, lineNumber);
+                registerName(db.nameOwners, alias, info.name(), file, lineNumber);
             }
         }
         if (db.size() == 0) throw DataFile.invalid(file, 1, "药品资料为空");
@@ -87,6 +87,10 @@ public final class DrugInfo {
     /** 精确按规范名取。 */
     public Info get(String name) {
         return byName.get(name);
+    }
+
+    Info findExact(String name) {
+        return byName.get(nameOwners.get(name));
     }
 
     /**

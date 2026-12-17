@@ -40,6 +40,10 @@ public final class Lexicon {
         return canonicalOf.size();
     }
 
+    String exactCanonical(String surface) {
+        return canonicalOf.get(surface);
+    }
+
     public static Lexicon load(Path path) throws IOException {
         Lexicon lx = new Lexicon();
         int lineNumber = 0;

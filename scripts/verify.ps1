@@ -84,6 +84,24 @@ function Invoke-DemoSmoke {
             -not $resultHtml.Contains('儿童')) {
             throw '[Demo] 表单结果页未显示条目。'
         }
+        $sample = [uri]::EscapeDataString('甲药慎用。儿童禁用。')
+        $autoBody = [Net.Http.StringContent]::new("text=$sample", [Text.Encoding]::UTF8,
+            'application/x-www-form-urlencoded')
+        $autoResponse = $client.PostAsync("$base/api/extract", $autoBody).GetAwaiter().GetResult()
+        $autoResult = $autoResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        if (-not $autoResponse.IsSuccessStatusCode -or $autoResult.count -ne 2 -or
+            $autoResult.entries[0].drug -ne '甲药' -or $autoResult.entries[1].drug -ne '未指明药品' -or
+            $autoResult.evidenceSource -ne 'input' -or $autoResult.profileSource -ne 'demo') {
+            throw '[Demo] 自动抽取的药品归属或证据来源不符。'
+        }
+        $manualBody = [Net.Http.StringContent]::new("mode=extract&drug=$([uri]::EscapeDataString('甲药'))&text=$sample",
+            [Text.Encoding]::UTF8, 'application/x-www-form-urlencoded')
+        $manualPage = $client.PostAsync("$base/extract", $manualBody).GetAwaiter().GetResult()
+        $manualHtml = $manualPage.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if (-not $manualPage.IsSuccessStatusCode -or $manualHtml.Contains('未指明药品') -or
+            -not $manualHtml.Contains('用户提交文本')) {
+            throw '[Demo] 表单未采用手填的药品主体或未标出证据来源。'
+        }
         Write-Output "[$version] 首页、别名、抽取 API 与表单均通过。"
     } finally {
         $client.Dispose()
@@ -140,15 +158,20 @@ try {
             return
         }
         Invoke-DemoSmoke
-        $checks = @('ResourceValidationCheck', 'EvaluationValidationCheck' | ForEach-Object {
+        $checks = @('ResourceValidationCheck', 'EvaluationValidationCheck', 'AnalysisServiceCheck' | ForEach-Object {
             Join-Path $project "src/test/java/edu/dsh/ci/$_.java"
         })
-        & $javac.Source @compilerArgs -classpath $classes @checks
+        $viewChecks = @('ViewService', 'DrugView', 'EntryView' | ForEach-Object {
+            Join-Path $project "src/tomcat/java/edu/dsh/ci/web/$_.java"
+        })
+        & $javac.Source @compilerArgs -classpath $classes @checks @viewChecks
         if ($LASTEXITCODE -ne 0) { throw '[Demo] 回归检查编译失败。' }
         Invoke-Java ($vm + @('edu.dsh.ci.ResourceValidationCheck', $runDir)) 'Demo' | Out-Null
         Write-Output '[Demo] 资源校验用例通过。'
         Invoke-Java ($vm + @('edu.dsh.ci.EvaluationValidationCheck', $runDir)) 'Demo' | Out-Null
         Write-Output '[Demo] 评测输入、指标及报告隔离用例通过。'
+        Invoke-Java ($vm + @('edu.dsh.ci.AnalysisServiceCheck', $runDir)) 'Demo' | Out-Null
+        Write-Output '[Demo] 共享分析、药品归属、证据来源与 Web 适配用例通过。'
     } else {
         Copy-Item -LiteralPath (Join-Path $DataRoot 'data') -Destination $runDir -Recurse
     }

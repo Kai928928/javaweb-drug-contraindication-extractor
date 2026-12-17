@@ -2,6 +2,7 @@ package edu.dsh.ci.web;
 
 import edu.dsh.ci.DrugInfo;
 import edu.dsh.ci.Extractor;
+import edu.dsh.ci.Json;
 
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
@@ -49,25 +50,16 @@ public class ApiServlet extends HttpServlet {
     protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
         req.setCharacterEncoding("UTF-8");
         String text = req.getParameter("text");
-        if (text == null) text = "";
-        text = text.strip();
+        ViewService.Result result = service.analyze(text, req.getParameter("drug"), req.getParameter("mode"));
 
         StringBuilder sb = new StringBuilder();
-        if (text.isEmpty()) {
-            sb.append("{\"mode\":\"empty\",\"drugs\":[],\"pharmacySize\":")
-              .append(service.pharmacySize()).append('}');
-        } else {
-            String mode = service.isPureDrugName(text) ? "query" : "extract";
-            java.util.List<DrugView> drugs = mode.equals("query")
-                    ? service.queryDrugs(text)
-                    : java.util.List.of(service.extractText(text));
-            sb.append("{\"mode\":\"").append(mode).append("\",\"drugs\":[");
-            for (int i = 0; i < drugs.size(); i++) {
-                if (i > 0) sb.append(',');
-                appendDrug(sb, drugs.get(i));
-            }
-            sb.append("],\"pharmacySize\":").append(service.pharmacySize()).append('}');
+        sb.append("{\"mode\":").append(q(result.mode())).append(",\"drugs\":[");
+        var drugs = result.drugs();
+        for (int i = 0; i < drugs.size(); i++) {
+            if (i > 0) sb.append(',');
+            appendDrug(sb, drugs.get(i));
         }
+        sb.append("],\"pharmacySize\":").append(service.pharmacySize()).append('}');
 
         byte[] b = sb.toString().getBytes(StandardCharsets.UTF_8);
         resp.setContentType("application/json; charset=UTF-8");
@@ -86,6 +78,11 @@ public class ApiServlet extends HttpServlet {
           .append(",\"otcHint\":").append(q(d.getOtcHint()))
           .append(",\"sourceBasis\":").append(q(d.getSourceBasis()))
           .append(",\"sourceClass\":").append(q(d.getSourceClass()))
+          .append(",\"evidenceSource\":").append(q(d.getSourceClass()))
+          .append(",\"profileSource\":").append(q(d.getProfileSource()))
+          .append(",\"candidate\":").append(d.isCandidate())
+          .append(",\"titleDrugs\":").append(Json.arr(d.getTitleDrugs()))
+          .append(",\"warnings\":").append(Json.arr(d.getWarnings()))
           .append(",\"disclaimer\":").append(q(d.getDisclaimer()))
           .append(",\"entries\":[");
         for (int i = 0; i < d.getEntries().size(); i++) {
